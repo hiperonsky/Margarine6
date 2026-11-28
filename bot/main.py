@@ -3,6 +3,10 @@ import telebot
 from yt_dlp import YoutubeDL
 import subprocess
 import sys
+import shutil
+import tempfile
+from contextlib import ExitStack
+from urllib.parse import urlsplit
 import re
 import time
 import asyncio  # ← ДОБАВИТЬ
@@ -23,6 +27,9 @@ bot = AsyncTeleBot(config.TELEGRAM_BOT_TOKEN)
 
 if not os.path.exists(config.DOWNLOAD_DIR):
     os.makedirs(config.DOWNLOAD_DIR)
+
+
+INSTAGRAM_COOKIES_FILE = "/etc/margarine6-instagram.cookies"
 
 
 PROGRESS_BARS = [
@@ -470,6 +477,9 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir):
     output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
     format_str = get_format_str(url)
 
+    hostname = urlsplit(url).hostname or ""
+    is_instagram = hostname == "instagram.com" or hostname.endswith(".instagram.com")
+
     ytdlp_command = [
         sys.executable, "-m", "yt_dlp",
         "-f", format_str,
@@ -483,33 +493,38 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir):
         "--retries", "5",
         "--fragment-retries", "5",
         "--continue",
-        url,
     ]
 
-    log(f"[BOT] running command: {' '.join(ytdlp_command)}")
+    needs_instagram_login = False
+    with ExitStack() as resources:
+        if is_instagram and os.path.isfile(INSTAGRAM_COOKIES_FILE):
+            directory = resources.enter_context(tempfile.TemporaryDirectory())
+            cookie_copy = os.path.join(directory, "cookies.txt")
+            shutil.copyfile(INSTAGRAM_COOKIES_FILE, cookie_copy)
+            ytdlp_command.extend(["--cookies", cookie_copy])
 
-    process = subprocess.Popen(
-        ytdlp_command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1
-    )
+        ytdlp_command.extend(["--", url])
+        log(f"[BOT] starting yt-dlp for {hostname}")
+        process = resources.enter_context(subprocess.Popen(
+            ytdlp_command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        ))
+        for line in process.stdout:
+            if not line.strip():
+                continue
+            log(f"[yt-dlp] {line.rstrip()}")
+            if is_instagram and "redirected to the login page" in line.lower():
+                needs_instagram_login = True
 
-    output_lines = []
-    for line in process.stdout:
-        if not line.strip():
-            continue
-        text = line.rstrip("\n")
-        output_lines.append(text)
-        log(f"[yt-dlp] {text}")
+        return_code = process.wait()
+    log(f"[BOT] yt-dlp returncode={return_code}")
 
-    process.wait()
-    log(f"[BOT] yt-dlp returncode={process.returncode}")
-
-    if process.returncode != 0:
-        debug_output = "".join(output_lines)
-        log(f"[yt-dlp ERROR] output:\n{debug_output}")
+    if return_code != 0:
+        if needs_instagram_login:
+            raise RuntimeError("Instagram требует входа. Сообщите администратору бота.")
         raise RuntimeError("Загрузка завершилась с ошибкой (yt-dlp)")
 
     downloaded_files = [
