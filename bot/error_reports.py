@@ -72,3 +72,25 @@ def submit(report_id, user_id):
             (report_id, user_id),
         )
         return cursor.rowcount == 1
+
+
+def list_failures(offset, limit):
+    try:
+        connection = sqlite3.connect(f"{DB_PATH.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.OperationalError:
+        if not DB_PATH.exists():
+            return []
+        raise
+
+    with closing(connection):
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'error_reports'"
+        ).fetchone()
+        if table is None:
+            return []
+        return connection.execute("""
+            SELECT failed_at, url, stage, reason, submitted_at
+            FROM error_reports
+            ORDER BY failed_at DESC, rowid DESC
+            LIMIT ? OFFSET ?
+        """, (limit, offset)).fetchall()
