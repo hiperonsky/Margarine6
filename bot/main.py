@@ -386,6 +386,21 @@ async def broadcast_message(message):
 
 
 
+@bot.message_handler(commands=["download_stats"])
+async def show_download_stats(message):
+    if message.from_user.id != config.ADMIN_ID or message.chat.type != "private":
+        return
+
+    try:
+        total = await asyncio.to_thread(error_reports.count_successful_downloads)
+    except Exception as error:
+        log(f"[BOT] Не удалось прочитать статистику загрузок: {type(error).__name__}")
+        await bot.reply_to(message, "Не удалось прочитать статистику. Попробуйте позже.")
+        return
+
+    await bot.reply_to(message, f"Успешно скачано и доставлено видео: {total}")
+
+
 @bot.message_handler(commands=["error_reports"])
 async def show_error_reports(message):
     if message.from_user.id != config.ADMIN_ID or message.chat.type != "private":
