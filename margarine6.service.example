@@ -1,0 +1,24 @@
+[Unit]
+Description=Margarine6 Telegram Video Bot
+After=network-online.target tor.service
+Wants=network-online.target tor.service
+
+[Service]
+Type=simple
+User=margarine6
+Group=margarine6
+WorkingDirectory=/opt/margarine6
+EnvironmentFile=/etc/margarine6.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/opt/margarine6/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/margarine6/venv/bin/python /opt/margarine6/run.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/margarine6/downloads /opt/margarine6/converted /opt/margarine6/bot/downloads
+
+[Install]
+WantedBy=multi-user.target

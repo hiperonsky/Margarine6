@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-APP_DIR="/opt/margarine7"
-SERVICE="margarine7.service"
+APP_DIR="/opt/margarine6"
+SERVICE="margarine6.service"
 VENV_PIP="$APP_DIR/venv/bin/pip"
 
 cd "$APP_DIR"

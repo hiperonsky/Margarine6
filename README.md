@@ -28,19 +28,19 @@ venv/bin/python -m pip install -r requirements.txt
 
 ## Сервер и развёртывание
 
-Служба работает под отдельным пользователем `margarine7` и слушает Telegram через polling. В текущей установке внутренние пути унаследованы от предыдущего развёртывания.
+Служба работает под отдельным пользователем `margarine6` и слушает Telegram через polling.
 
 | Назначение | Значение |
 | --- | --- |
-| Служба systemd | `margarine7.service` |
-| Каталог кода | `/opt/margarine7` |
-| Python службы | `/opt/margarine7/venv/bin/python` |
-| Файл окружения | `/etc/margarine7.env` |
+| Служба systemd | `margarine6.service` |
+| Каталог кода | `/opt/margarine6` |
+| Python службы | `/opt/margarine6/venv/bin/python` |
+| Файл окружения | `/etc/margarine6.env` |
 
-Шаблон unit-файла находится в `margarine7.service.example`. Для новой установки создайте пользователя службы и каталоги `downloads`, `converted` и `bot/downloads` с правом записи для него. Шаблон рассчитан на установленный Tor.
+Шаблон unit-файла находится в `margarine6.service.example`. Для новой установки создайте пользователя службы и каталоги `downloads`, `converted` и `bot/downloads` с правом записи для него. Шаблон рассчитан на установленный Tor.
 
-Текущий серверный каталог подготовлен копированием файлов. Для запуска `deploy.sh` сначала подготовьте Git-копию этого репозитория в `/opt/margarine7` с `origin`, указывающим на `hiperonsky/Margarine6`. Сохраните рабочие данные и виртуальное окружение при подготовке Git-копии. Скрипт обновляет `main` через fast-forward, устанавливает зависимости и перезапускает службу.
+Рабочая установка — Git-копия `hiperonsky/Margarine6` в `/opt/margarine6`. Скрипт `deploy.sh` обновляет `main` через fast-forward, устанавливает зависимости и перезапускает службу.
 
 Workflow **Deploy Margarine6** запускается вручную из вкладки Actions. Для него настройте в этом репозитории секреты `SSH_HOST`, `SSH_USER`, `DEPLOY_KEY` и `SSH_HOST_FINGERPRINT`. Последний содержит проверенный SHA256-отпечаток ключа SSH-сервера. Пользователь деплоя должен иметь право обновлять Git-копию и зависимости, а также перезапускать службу.
 
-После развёртывания проверьте `systemctl is-active margarine7.service`, журнал службы, команду `/start` и отправку видео по тестовой ссылке.
+После развёртывания проверьте `systemctl is-active margarine6.service`, журнал службы, команду `/start` и отправку видео по тестовой ссылке.
