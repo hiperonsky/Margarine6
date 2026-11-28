@@ -73,9 +73,10 @@ CONVERTED_DIR=/opt/margarine7/converted
 CHANNEL_USERNAME=@имя_канала
 ```
 
-Затем установите unit-файл (пример ниже), перечитайте конфигурацию systemd и включите автозапуск:
+Затем установите пример unit-файла из репозитория, перечитайте конфигурацию systemd и включите автозапуск:
 
 ```bash
+sudo install -o root -g root -m 644 margarine7.service.example /etc/systemd/system/margarine7.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now margarine7.service
 ```
