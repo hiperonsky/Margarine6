@@ -534,6 +534,35 @@ def log(msg: str):
 
 
 
+def run_ytdlp(command, hostname, report_progress):
+    log(f"[BOT] starting yt-dlp for {hostname}")
+    error = ""
+    timeout_error = ""
+    needs_login = False
+    with subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+    ) as process:
+        for line in process.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            log(f"[yt-dlp] {line}")
+            if report_progress is not None:
+                match = re.match(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
+                if match:
+                    report_progress(float(match[1]))
+            if line.startswith("ERROR:") and line != "ERROR:":
+                error = line
+            lower = line.lower()
+            if ("timed out" in lower and "connect" in lower) or "connect timeout" in lower:
+                timeout_error = line
+            if "redirected to the login page" in lower:
+                needs_login = True
+        return_code = process.wait()
+    log(f"[BOT] yt-dlp returncode={return_code}")
+    return return_code, error or timeout_error, bool(timeout_error), needs_login
+
+
 def download_with_progress(url, bot, chat_id, status_message, download_dir, report_progress=None):
     log(f"[BOT] download_with_progress called for url={url}")
     os.makedirs(download_dir, exist_ok=True)
@@ -542,6 +571,8 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir, repo
 
     hostname = urlsplit(url).hostname or ""
     is_instagram = hostname == "instagram.com" or hostname.endswith(".instagram.com")
+    is_vk = any(hostname == domain or hostname.endswith(f".{domain}")
+                for domain in ("vk.com", "vkvideo.ru"))
 
     ytdlp_command = [
         sys.executable, "-m", "yt_dlp",
@@ -553,7 +584,7 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir, repo
         "--restrict-filenames",
         "--geo-bypass",
         "--concurrent-fragments", "4",
-        "--retries", "5",
+        "--retries", "1" if is_vk else "5",
         "--fragment-retries", "5",
         "--continue",
     ]
@@ -561,8 +592,13 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir, repo
     if report_progress is not None:
         ytdlp_command.extend(["--newline", "--progress-delta", "1"])
 
-    needs_instagram_login = False
-    download_error = ''
+    routes = [[]]
+    if is_vk:
+        routes = [
+            ["--socket-timeout", "8"],
+            ["--socket-timeout", "15", "--proxy", "socks5://127.0.0.1:9050"],
+        ]
+
     with ExitStack() as resources:
         if is_instagram and os.path.isfile(INSTAGRAM_COOKIES_FILE):
             directory = resources.enter_context(tempfile.TemporaryDirectory())
@@ -570,35 +606,22 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir, repo
             shutil.copyfile(INSTAGRAM_COOKIES_FILE, cookie_copy)
             ytdlp_command.extend(["--cookies", cookie_copy])
 
-        ytdlp_command.extend(["--", url])
-        log(f"[BOT] starting yt-dlp for {hostname}")
-        process = resources.enter_context(subprocess.Popen(
-            ytdlp_command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        ))
-        for line in process.stdout:
-            if not line.strip():
-                continue
-            log(f"[yt-dlp] {line.rstrip()}")
-            if report_progress is not None:
-                match = re.match(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
-                if match:
-                    report_progress(float(match[1]))
-            if line.startswith("ERROR:"):
-                download_error = line.strip()
-            if is_instagram and "redirected to the login page" in line.lower():
-                needs_instagram_login = True
+        for index, route in enumerate(routes):
+            if index:
+                log("[BOT] Повторяю загрузку VK через Tor после сетевого тайм-аута")
+                if report_progress is not None:
+                    report_progress(None)
 
-        return_code = process.wait()
-    log(f"[BOT] yt-dlp returncode={return_code}")
+            return_code, error, timeout, needs_login = run_ytdlp(
+                ytdlp_command + route + ["--", url], hostname, report_progress,
+            )
+            if return_code == 0 or not timeout:
+                break
 
     if return_code != 0:
-        if needs_instagram_login:
-            raise RuntimeError(f"Instagram требует входа. {download_error}".strip())
-        raise RuntimeError(download_error or "Загрузка завершилась с ошибкой (yt-dlp)")
+        if is_instagram and needs_login:
+            raise RuntimeError(f"Instagram требует входа. {error}".strip())
+        raise RuntimeError(error or "Загрузка завершилась с ошибкой (yt-dlp)")
 
     downloaded_files = [
         f for f in os.listdir(download_dir)
