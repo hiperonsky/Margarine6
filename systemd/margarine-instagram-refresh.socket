@@ -1,0 +1,14 @@
+[Unit]
+Description=Local Instagram session refresh for Margarine6
+
+[Socket]
+ListenStream=/run/margarine-instagram-refresh.sock
+SocketUser=root
+SocketGroup=margarine6
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
