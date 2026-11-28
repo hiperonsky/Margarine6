@@ -2,20 +2,48 @@ import os
 import telebot
 from yt_dlp import YoutubeDL
 import subprocess
+import sys
 import re
 import time
+import asyncio  # ← ДОБАВИТЬ
 
-from bot import config  # ← было просто config
-from bot import downloads_manager  # ← было просто downloads_manager
-from bot.video_sender import send_video_to_user  # ← указали путь через bot
+from telebot.async_telebot import AsyncTeleBot  # ← ДОБАВИТЬ
+
+from bot import config
+from bot import downloads_manager
+from bot.video_sender import send_video_to_user
 
 from yt_dlp.utils import DownloadError
 
+# БЫЛО:
+# bot = telebot.TeleBot(config.TELEGRAM_BOT_TOKEN)
+# СТАЛО:
+bot = AsyncTeleBot(config.TELEGRAM_BOT_TOKEN)
 
-bot = telebot.TeleBot(config.TELEGRAM_BOT_TOKEN)
 
 if not os.path.exists(config.DOWNLOAD_DIR):
     os.makedirs(config.DOWNLOAD_DIR)
+
+
+PROGRESS_BARS = [
+    "[░░░░░░░░░░]",
+    "[▓░░░░░░░░░]",
+    "[▓▓░░░░░░░░]",
+    "[▓▓▓░░░░░░░]",
+    "[▓▓▓▓░░░░░░]",
+    "[▓▓▓▓▓░░░░░]",
+    "[▓▓▓▓▓▓░░░░]",
+    "[▓▓▓▓▓▓▓░░░]",
+    "[▓▓▓▓▓▓▓▓░░]",
+    "[▓▓▓▓▓▓▓▓▓░]",
+    "[▓▓▓▓▓▓▓▓▓▓]",
+]
+
+def get_next_bar(index: int) -> tuple[str, int]:
+    """Возвращает следующий вариант бара и новый индекс."""
+    index = (index + 1) % len(PROGRESS_BARS)
+    return PROGRESS_BARS[index], index
+
 
 # test comment 08/10/2025
 def sanitize_filename(filename):
@@ -34,9 +62,8 @@ def sanitize_filepath(filepath):
     return os.path.join(directory, sanitized_filename)
 
 
-def notify_admin(user_id, username, message_text):
-
-    bot.send_message(
+async def notify_admin(user_id, username, message_text):
+    await bot.send_message(
         config.ADMIN_ID,
         f"🔔 Новый пользователь:\n"
         f"ID: {user_id}\n"
@@ -45,16 +72,18 @@ def notify_admin(user_id, username, message_text):
     )
 
 
-def is_subscribed(user_id):
+
+async def is_subscribed(user_id):
     """
     Проверяет, подписан ли пользователь на канал.
     """
     try:
-        chat_member = bot.get_chat_member(config.CHANNEL_USERNAME, user_id)
+        chat_member = await bot.get_chat_member(config.CHANNEL_USERNAME, user_id)
         return chat_member.status in ['member', 'administrator', 'creator']
     except Exception as e:
         print(f"Ошибка при проверке подписки: {e}")
         return False
+
 
 
 def process_video(video_path):
@@ -122,7 +151,7 @@ def youtube_blocked_test(message):
         output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
 
         ytdlp_command = [
-            "yt-dlp",
+            sys.executable, "-m", "yt_dlp",
             "--proxy", "socks5://127.0.0.1:9050",
             "--cookies", "web_auth_storage.txt",
             "-f", "(bv*+ba/b)[height<=720]",
@@ -146,6 +175,8 @@ def youtube_blocked_test(message):
         for line in process.stdout:
             if not line.strip():
                 continue
+
+            print(f"[yt-dlp] {line.strip()}")  # лог в stdout → journalctl
 
             # Попытка найти прогресс
             progress_match = re.search(r'(\d{1,3}\.\d+)%', line)
@@ -212,7 +243,7 @@ def instagram_test(message):
         output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
 
         ytdlp_command = [
-            "yt-dlp",
+            sys.executable, "-m", "yt_dlp",
             "--proxy", "socks5://127.0.0.1:9050",
             "--cookies", "web_auth_storage.txt",
             "-f", "mp4",
@@ -292,23 +323,21 @@ def instagram_test(message):
 
 
 @bot.message_handler(commands=['start', 'help'])
-def send_welcome(message):
-    notify_admin(
+async def send_welcome(message):
+    await notify_admin(
         message.from_user.id,
         message.from_user.username,
         message.text
     )
 
-    # Приветственное сообщение
-    bot.reply_to(
+    await bot.reply_to(
         message,
         "Привет! Отправь мне ссылку на видео, и я скачаю его для тебя"
     )
 
-    # Отправка видеоинструкции
     try:
         with open("margarine_intro.mp4", "rb") as video:
-            bot.send_video(
+            await bot.send_video(
                 message.chat.id,
                 video,
                 caption=(
@@ -317,7 +346,7 @@ def send_welcome(message):
                 )
             )
     except Exception as e:
-        bot.send_message(
+        await bot.send_message(
             config.ADMIN_ID,
             f"⚠️ Ошибка при отправке видеоинструкции:\n\n"
             f"Пользователь: @{message.from_user.username} "
@@ -326,37 +355,48 @@ def send_welcome(message):
         )
 
 
+
 @bot.message_handler(commands=['show_downloads'])
-def show_downloads(message):
+async def show_downloads(message):
     if message.from_user.id == config.ADMIN_ID:
         try:
-            files = downloads_manager.list_downloads(config.DOWNLOAD_DIR)
+            # downloads_manager.list_downloads синхронный → в поток
+            files = await asyncio.to_thread(
+                downloads_manager.list_downloads,
+                config.DOWNLOAD_DIR
+            )
             if files:
-                bot.send_message(
+                await bot.send_message(
                     message.chat.id,
                     "Содержимое папки downloads:\n" + "\n".join(files)
                 )
             else:
-                bot.send_message(message.chat.id, "Папка downloads пуста.")
+                await bot.send_message(message.chat.id, "Папка downloads пуста.")
         except Exception as e:
-            bot.send_message(
+            await bot.send_message(
                 message.chat.id,
                 f"Ошибка при получении содержимого папки: {e}"
             )
     else:
-        bot.reply_to(message, "Эта команда доступна только администратору.")
+        await bot.reply_to(message, "Эта команда доступна только администратору.")
+
 
 
 @bot.message_handler(commands=['clean_downloads'])
-def clean_downloads(message):
+async def clean_downloads(message):
     if message.from_user.id == config.ADMIN_ID:
         try:
-            downloads_manager.clean_downloads(config.DOWNLOAD_DIR)
-            bot.send_message(message.chat.id, "Папка downloads очищена.")
+            # синхронная очистка → в поток
+            await asyncio.to_thread(
+                downloads_manager.clean_downloads,
+                config.DOWNLOAD_DIR
+            )
+            await bot.send_message(message.chat.id, "Папка downloads очищена.")
         except Exception as e:
-            bot.send_message(message.chat.id, f"Ошибка при очистке папки: {e}")
+            await bot.send_message(message.chat.id, f"Ошибка при очистке папки: {e}")
     else:
-        bot.reply_to(message, "Эта команда доступна только администратору.")
+        await bot.reply_to(message, "Эта команда доступна только администратору.")
+
 
 
 def get_format_str(url):
@@ -374,7 +414,8 @@ def get_format_str(url):
         )
 
 
-def download_with_options(url, use_tor=False):
+#def download_with_options(url, use_tor=False):
+def download_with_options(url):
     ydl_opts = {
         'format': get_format_str(url),
         'outtmpl': f'{config.DOWNLOAD_DIR}/%(title)s.%(ext)s',
@@ -392,9 +433,9 @@ def download_with_options(url, use_tor=False):
         'continuedl': True,
     }
 
-    if use_tor:
-        ydl_opts['proxy'] = 'socks5://127.0.0.1:9050'
-        ydl_opts['cookiefile'] = '/root/Margarine6_bot/web_auth_storage.txt'
+#    if use_tor:
+#        ydl_opts['proxy'] = 'socks5://127.0.0.1:9050'
+#        ydl_opts['cookiefile'] = '/root/Margarine6_bot/web_auth_storage.txt'
 
     with YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
@@ -402,21 +443,94 @@ def download_with_options(url, use_tor=False):
         return process_video(video_path)
 
 
+#def download_video_file(url):
+#    try:
+#        return download_with_options(url)
+#    except Exception as e:
+#        print(f"[BOT] Ошибка при первой попытке скачивания: {e}")
+#        try:
+#            return download_with_options(url, use_tor=True)
+#        except Exception as e2:
+#            raise RuntimeError(f"[BOT] Ошибка даже через Tor: {e2}")
+        
 def download_video_file(url):
     try:
         return download_with_options(url)
     except Exception as e:
-        print(f"[BOT] Ошибка при первой попытке скачивания: {e}")
-        try:
-            return download_with_options(url, use_tor=True)
-        except Exception as e2:
-            raise RuntimeError(f"[BOT] Ошибка даже через Tor: {e2}")
+        raise RuntimeError(f"[BOT] Ошибка при скачивании видео: {e}")
+    
+def log(msg: str):
+    print(msg, flush=True)
+
+
+
+def download_with_progress(url, bot, chat_id, status_message, download_dir):
+    log(f"[BOT] download_with_progress called for url={url}")
+    os.makedirs(download_dir, exist_ok=True)
+    output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
+    format_str = get_format_str(url)
+
+    ytdlp_command = [
+        sys.executable, "-m", "yt_dlp",
+        "-f", format_str,
+        "-o", output_template,
+        "--merge-output-format", "mp4",
+        "--force-keyframes-at-cuts",
+        "--no-playlist",
+        "--restrict-filenames",
+        "--geo-bypass",
+        "--concurrent-fragments", "4",
+        "--retries", "5",
+        "--fragment-retries", "5",
+        "--continue",
+        url,
+    ]
+
+    log(f"[BOT] running command: {' '.join(ytdlp_command)}")
+
+    process = subprocess.Popen(
+        ytdlp_command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1
+    )
+
+    output_lines = []
+    for line in process.stdout:
+        if not line.strip():
+            continue
+        text = line.rstrip("\n")
+        output_lines.append(text)
+        log(f"[yt-dlp] {text}")
+
+    process.wait()
+    log(f"[BOT] yt-dlp returncode={process.returncode}")
+
+    if process.returncode != 0:
+        debug_output = "".join(output_lines)
+        log(f"[yt-dlp ERROR] output:\n{debug_output}")
+        raise RuntimeError("Загрузка завершилась с ошибкой (yt-dlp)")
+
+    downloaded_files = [
+        f for f in os.listdir(download_dir)
+        if f.endswith(('.mp4', '.mkv'))
+    ]
+    if not downloaded_files:
+        raise RuntimeError("Не удалось найти загруженное видео после скачивания")
+
+    return os.path.join(download_dir, downloaded_files[0])
+
 
 
 @bot.message_handler(content_types=['text'])
-def handle_download_request(message):
-    if not is_subscribed(message.from_user.id):
-        bot.reply_to(
+async def handle_download_request(message):
+    log(f"[BOT] handle_download_request from {message.from_user.id}: {message.text}")
+
+    # Проверка подписки (is_subscribed синхронный → уводим в поток)
+    is_sub = await is_subscribed(message.from_user.id)
+    if not is_sub:
+        await bot.reply_to(
             message,
             "Бот бесплатный, но работает только для подписчиков "
             "моего телеграм канала: "
@@ -425,38 +539,75 @@ def handle_download_request(message):
         )
         return
 
-    notify_admin(
+    # Уведомление админа (notify_admin синхронный → в поток)
+    await notify_admin(
         message.from_user.id,
         message.from_user.username,
-        message.text
+        message.text,
     )
+
     url = message.text
-    bot.reply_to(message, "Начинаю загрузку видео...")
+
+    # Первичное сообщение — его будем обновлять
+    status_message = await bot.reply_to(message, "🔄 Начинаю загрузку видео...")
 
     try:
-        # Скачивание видео
-        video_path, width, height = download_video_file(url)
+        # 1. Скачивание с прогрессом (синхронная функция в отдельном потоке)
+        video_path = await asyncio.to_thread(
+            download_with_progress,
+            url,
+            bot,                 # объект бота можно прокинуть как есть
+            message.chat.id,
+            status_message,
+            config.DOWNLOAD_DIR,
+        )
 
-        # Отправка видео
-        send_video_to_user(
+        # 2. Обработка видео (process_video синхронный)
+        fixed_video_path, width, height = await asyncio.to_thread(
+            process_video,
+            video_path,
+        )
+
+        # 3. Отправка видео пользователю (send_video_to_user синхронный)
+        await send_video_to_user(
             bot,
             message.chat.id,
             message.from_user.id,
             message.from_user.username,
             url,
-            video_path,
+            fixed_video_path,
             width,
             height,
-            config.ADMIN_ID  # Передаем ID администратора
+            config.ADMIN_ID,
         )
 
-    except RuntimeError as e:
-        bot.reply_to(message, str(e))
+        # 4. Обновляем статус (уже async‑метод)
+        await bot.edit_message_text(
+            "✅ Видео готово и отправлено.",
+            chat_id=message.chat.id,
+            message_id=status_message.message_id,
+        )
+
+        # 5. Удаляем файл после отправки (на всякий случай)
+        await asyncio.to_thread(
+            os.remove,
+            fixed_video_path,
+        ) if os.path.exists(fixed_video_path) else None
+
+    except Exception as e:
+        # Если что-то пошло не так — редактируем статусное сообщение
+        try:
+            await bot.edit_message_text(
+                f"🚫 Ошибка при скачивании: {e}",
+                chat_id=message.chat.id,
+                message_id=status_message.message_id,
+            )
+        except Exception:
+            await bot.reply_to(message, f"🚫 Ошибка при скачивании: {e}")
+
+
 
 
 def main():
-    # здесь запускается твой бот
-    bot.polling()  # или executor.start_polling(...) — зависит от реализации
-
-if __name__ == "__main__":
-    main()
+    # для AsyncTeleBot нужно вызывать асинхронный polling
+    asyncio.run(bot.infinity_polling())  # или bot.polling(), но infinity_polling рекомендован[web:70]
