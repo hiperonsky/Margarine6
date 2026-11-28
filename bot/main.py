@@ -2,6 +2,7 @@ import os
 import telebot
 from yt_dlp import YoutubeDL
 import subprocess
+import sys
 import re
 import time
 import asyncio  # ← ДОБАВИТЬ
@@ -150,7 +151,7 @@ def youtube_blocked_test(message):
         output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
 
         ytdlp_command = [
-            "yt-dlp",
+            sys.executable, "-m", "yt_dlp",
             "--proxy", "socks5://127.0.0.1:9050",
             "--cookies", "web_auth_storage.txt",
             "-f", "(bv*+ba/b)[height<=720]",
@@ -242,7 +243,7 @@ def instagram_test(message):
         output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
 
         ytdlp_command = [
-            "yt-dlp",
+            sys.executable, "-m", "yt_dlp",
             "--proxy", "socks5://127.0.0.1:9050",
             "--cookies", "web_auth_storage.txt",
             "-f", "mp4",
@@ -470,7 +471,7 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir):
     format_str = get_format_str(url)
 
     ytdlp_command = [
-        "yt-dlp",
+        sys.executable, "-m", "yt_dlp",
         "-f", format_str,
         "-o", output_template,
         "--merge-output-format", "mp4",
