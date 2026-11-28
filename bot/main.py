@@ -14,7 +14,7 @@ import asyncio  # ← ДОБАВИТЬ
 from telebot.async_telebot import AsyncTeleBot  # ← ДОБАВИТЬ
 
 from bot import config
-from bot import downloads_manager, error_reports
+from bot import broadcasts, downloads_manager, error_reports
 from bot.video_sender import send_video_to_user
 
 from yt_dlp.utils import DownloadError
@@ -23,6 +23,7 @@ from yt_dlp.utils import DownloadError
 # bot = telebot.TeleBot(config.TELEGRAM_BOT_TOKEN)
 # СТАЛО:
 bot = AsyncTeleBot(config.TELEGRAM_BOT_TOKEN)
+broadcast_task = None
 
 
 if not os.path.exists(config.DOWNLOAD_DIR):
@@ -343,8 +344,56 @@ def instagram_test(message):
         bot.send_message(message.chat.id, f"🚫 Ошибка: {e}")
 
 
+async def remember_private_chat(message):
+    if message.chat.type == "private":
+        try:
+            await asyncio.to_thread(broadcasts.remember_users, [message.chat.id])
+        except Exception as error:
+            log(f"[BOT] Не удалось записать получателя рассылки: {type(error).__name__}")
+
+
+async def run_broadcast(chat_id, recipients, text):
+    sent, failed = await broadcasts.send_to_users(bot, recipients, text)
+    try:
+        await bot.send_message(chat_id, f"Рассылка завершена. Отправлено: {sent}. Не доставлено: {failed}.")
+    except Exception as error:
+        log(f"[BOT] Не удалось сообщить итог рассылки: {type(error).__name__}")
+
+
+@bot.message_handler(commands=["broadcast"])
+async def broadcast_message(message):
+    global broadcast_task
+    if message.from_user.id != config.ADMIN_ID or message.chat.type != "private":
+        return
+    parts = message.text.split(maxsplit=1)
+    if len(parts) == 1:
+        await bot.reply_to(message, "Напишите /broadcast и текст объявления.")
+        return
+    if broadcast_task is not None and not broadcast_task.done():
+        await bot.reply_to(message, "Предыдущая рассылка ещё выполняется.")
+        return
+
+    try:
+        recipients = await asyncio.to_thread(broadcasts.get_users)
+    except Exception as error:
+        log(f"[BOT] Не удалось прочитать список рассылки: {type(error).__name__}")
+        await bot.reply_to(message, "Не удалось прочитать список рассылки. Попробуйте позже.")
+        return
+    if not recipients:
+        await bot.reply_to(message, "В списке рассылки пока нет пользователей.")
+        return
+    if broadcast_task is not None and not broadcast_task.done():
+        await bot.reply_to(message, "Предыдущая рассылка ещё выполняется.")
+        return
+
+    broadcast_task = asyncio.create_task(run_broadcast(message.chat.id, recipients, parts[1]))
+    await bot.reply_to(message, f"Начинаю рассылку. Получателей: {len(recipients)}.")
+
+
+
 @bot.message_handler(commands=['start', 'help'])
 async def send_welcome(message):
+    await remember_private_chat(message)
     await notify_admin(
         message.from_user.id,
         message.from_user.username,
@@ -564,6 +613,7 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir, repo
 
 @bot.message_handler(content_types=['text'])
 async def handle_download_request(message):
+    await remember_private_chat(message)
     log(f"[BOT] handle_download_request from {message.from_user.id}: {message.text}")
 
     # Проверка подписки (is_subscribed синхронный → уводим в поток)
