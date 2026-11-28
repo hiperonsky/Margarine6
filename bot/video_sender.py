@@ -26,9 +26,17 @@ def get_segment_time(path, max_size_mb=50, reserve=0.95):
     return max(10, min(seg, 600))
 
 
+async def _notify_admin(bot, admin_id, text):
+    try:
+        await bot.send_message(admin_id, text)
+    except Exception as error:
+        print(f"Не удалось уведомить администратора: {type(error).__name__}")
+
+
 async def send_video_to_user(
     bot, chat_id, user_id, username, url, video_path, width, height, admin_id
 ):
+    part_filenames = []
     try:
         # Получение размера файла (в отдельном потоке)
         file_size = await asyncio.to_thread(os.path.getsize, video_path)
@@ -45,7 +53,6 @@ async def send_video_to_user(
             parts_dir = os.path.dirname(video_path)
             original_filename = os.path.basename(video_path)
             base_filename, ext = os.path.splitext(original_filename)
-            part_filenames = []
 
             # Вычисляем оптимальную длительность сегмента
             seg_time = get_segment_time(video_path, max_size_mb=50)
@@ -73,11 +80,13 @@ async def send_video_to_user(
             def _collect_parts():
                 res = []
                 for filename in os.listdir(parts_dir):
-                    if filename.startswith(base_filename) and filename.endswith(ext):
+                    if filename.startswith(f"{base_filename}_part") and filename.endswith(ext):
                         res.append(os.path.join(parts_dir, filename))
                 return res
 
             part_filenames = await asyncio.to_thread(_collect_parts)
+            if not part_filenames:
+                raise RuntimeError("FFmpeg не создал части видео.")
 
             # Уведомление администратора о делении
             parts_info_lines = []
@@ -87,7 +96,8 @@ async def send_video_to_user(
                     f"{os.path.basename(part)} ({size_mb:.2f} MB)"
                 )
 
-            await bot.send_message(
+            await _notify_admin(
+                bot,
                 admin_id,
                 "⚠️ Видео разделено на части:\n"
                 f"ID: {user_id}\n"
@@ -104,12 +114,7 @@ async def send_video_to_user(
                 ) / (1024 * 1024)
 
                 if part_size_mb > 50:
-                    await bot.send_message(
-                        chat_id,
-                        f"⚠️ Одна из частей ({os.path.basename(part_path)}) "
-                        f"превышает 50 МБ. Я не могу отправить её через Telegram."
-                    )
-                    continue
+                    raise RuntimeError(f"Часть видео превышает 50 МБ: {os.path.basename(part_path)}")
 
                 # Чтение файла в потоках, чтобы не блокировать event loop
                 def _read_file(path):
@@ -133,7 +138,8 @@ async def send_video_to_user(
         await bot.send_video(chat_id, data, width=width, height=height)
 
         # Уведомление администратора о завершении
-        await bot.send_message(
+        await _notify_admin(
+            bot,
             admin_id,
             "✅ Видео успешно скачано и отправлено пользователю:\n"
             f"ID: {user_id}\n"
@@ -144,14 +150,17 @@ async def send_video_to_user(
         )
 
     except subprocess.CalledProcessError as e:
-        await bot.send_message(admin_id, f"Ошибка при делении файла: {e}")
+        await _notify_admin(bot, admin_id, f"Ошибка при делении файла: {e}")
         raise
     except Exception as e:
-        await bot.send_message(admin_id, f"Ошибка при отправке видео: {e}")
+        await _notify_admin(bot, admin_id, f"Ошибка при отправке видео: {e}")
         raise
     finally:
-        if os.path.exists(video_path):
-            await asyncio.to_thread(os.remove, video_path)
-            print(f"Видео {video_path} удалено.")
-        else:
-            print(f"Видео {video_path} не найдено для удаления.")
+        for path in [video_path, *part_filenames]:
+            try:
+                await asyncio.to_thread(os.remove, path)
+                print(f"Видео {path} удалено.")
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print(f"Не удалось удалить временное видео: {error}")
