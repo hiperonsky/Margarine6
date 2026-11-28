@@ -1,19 +1,36 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-# Остановить выполнение скрипта при ошибке
-set -e
+APP_DIR="/opt/margarine7"
+SERVICE="margarine7.service"
+VENV_PIP="$APP_DIR/venv/bin/pip"
 
-echo "Начало деплоя Telegram-бота..."
+cd "$APP_DIR"
 
-# Перейти в папку с ботом
-cd /opt/margarine7
+if [[ ! -d .git ]]; then
+  echo "Error: $APP_DIR is not a Git checkout; deploy aborted." >&2
+  exit 1
+fi
+if [[ ! -x "$VENV_PIP" ]]; then
+  echo "Error: virtualenv pip not found at $VENV_PIP; deploy aborted." >&2
+  exit 1
+fi
+if [[ ! -f requirements.txt ]]; then
+  echo "Error: requirements.txt is missing; deploy aborted." >&2
+  exit 1
+fi
 
-# Обновить код из репозитория
-echo "Обновление кода из репозитория..."
-git pull origin main
+echo "Updating source..."
+git pull --ff-only origin main
 
-# Перезапустить сервис
-echo "Перезапуск сервиса Telegram-бота..."
-sudo systemctl restart margarine7
+echo "Installing Python dependencies..."
+"$VENV_PIP" install -r requirements.txt
 
-echo "Деплой Telegram-бота завершён!"
+echo "Restarting $SERVICE..."
+if [[ "$(id -u)" -eq 0 ]]; then
+  systemctl restart "$SERVICE"
+else
+  sudo -n systemctl restart "$SERVICE"
+fi
+
+systemctl --no-pager --full status "$SERVICE"
