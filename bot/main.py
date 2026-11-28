@@ -743,16 +743,24 @@ async def handle_download_request(message):
             if str(error).startswith("Instagram требует входа.") else ""
         )
         text = f"🚫 Не удалось доставить видео. Этап: {stage}.{detail}"
+        try:
+            await bot.send_message(message.chat.id, text, reply_markup=markup)
+        except Exception:
+            if status_message is None:
+                raise
+            await bot.edit_message_text(
+                text, chat_id=message.chat.id, message_id=status_message.message_id,
+                reply_markup=markup,
+            )
+            return
         if status_message is not None:
             try:
                 await bot.edit_message_text(
-                    text, chat_id=message.chat.id, message_id=status_message.message_id,
-                    reply_markup=markup,
+                    "🚫 Не удалось доставить видео.",
+                    chat_id=message.chat.id, message_id=status_message.message_id,
                 )
-                return
-            except Exception:
-                pass
-        await bot.reply_to(message, text, reply_markup=markup)
+            except Exception as status_error:
+                log(f"[BOT] Не удалось обновить статус ошибки: {type(status_error).__name__}")
         return
 
     await finish_progress()
