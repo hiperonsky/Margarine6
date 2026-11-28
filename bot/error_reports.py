@@ -9,7 +9,38 @@ from uuid import uuid4
 DB_PATH = Path(os.getenv("STATE_DIRECTORY", ".")) / "error-reports.sqlite3"
 
 
-def record_failure(user_id, url, stage, error):
+def _record_daily_result(connection, day, succeeded, failed):
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS daily_downloads (
+            day TEXT PRIMARY KEY,
+            succeeded INTEGER NOT NULL,
+            failed INTEGER NOT NULL
+        )
+    """)
+    connection.execute("""
+        INSERT INTO daily_downloads (day, succeeded, failed) VALUES (?, ?, ?)
+        ON CONFLICT(day) DO UPDATE SET
+            succeeded = daily_downloads.succeeded + excluded.succeeded,
+            failed = daily_downloads.failed + excluded.failed
+    """, (day, succeeded, failed))
+
+
+def record_success(day, domain):
+    with closing(sqlite3.connect(DB_PATH)) as connection, connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS successful_domains (
+                domain TEXT PRIMARY KEY,
+                downloads INTEGER NOT NULL
+            )
+        """)
+        connection.execute("""
+            INSERT INTO successful_domains (domain, downloads) VALUES (?, 1)
+            ON CONFLICT(domain) DO UPDATE SET downloads = successful_domains.downloads + 1
+        """, (domain,))
+        _record_daily_result(connection, day, succeeded=1, failed=0)
+
+
+def record_failure(user_id, url, stage, error, day):
     report_id = uuid4().hex
     reason = re.sub(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b", "<token>", str(error))
     with closing(sqlite3.connect(DB_PATH)) as connection, connection:
@@ -28,6 +59,7 @@ def record_failure(user_id, url, stage, error):
             "INSERT INTO error_reports (id, user_id, url, stage, reason) VALUES (?, ?, ?, ?, ?)",
             (report_id, user_id, url, stage, f"{type(error).__name__}: {reason}"),
         )
+        _record_daily_result(connection, day, succeeded=0, failed=1)
     return report_id
 
 

@@ -6,6 +6,8 @@ import sys
 import shutil
 import tempfile
 from contextlib import ExitStack
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 import re
 import time
@@ -80,12 +82,8 @@ async def is_subscribed(user_id):
     """
     Проверяет, подписан ли пользователь на канал.
     """
-    try:
-        chat_member = await bot.get_chat_member(config.CHANNEL_USERNAME, user_id)
-        return chat_member.status in ['member', 'administrator', 'creator']
-    except Exception as e:
-        print(f"Ошибка при проверке подписки: {e}")
-        return False
+    chat_member = await bot.get_chat_member(config.CHANNEL_USERNAME, user_id)
+    return chat_member.status in ['member', 'administrator', 'creator']
 
 
 
@@ -121,13 +119,17 @@ def process_video(video_path, report_progress=None):
             except ValueError:
                 duration = 0
             ffmpeg_command[1:1] = ["-progress", "pipe:1", "-nostats"]
-            with subprocess.Popen(ffmpeg_command, stdout=subprocess.PIPE, text=True) as encoder:
+            with tempfile.TemporaryFile(mode="w+t") as diagnostics, subprocess.Popen(
+                ffmpeg_command, stdout=subprocess.PIPE, stderr=diagnostics, text=True,
+            ) as encoder:
                 for line in encoder.stdout:
                     key, _, value = line.strip().partition("=")
                     if duration > 0 and key == "out_time_us" and value.isdecimal():
                         report_progress(min(99, int(value) / (duration * 10_000)))
                 if encoder.wait():
-                    raise subprocess.CalledProcessError(encoder.returncode, ffmpeg_command)
+                    diagnostics.seek(0)
+                    detail = diagnostics.read().strip()
+                    raise RuntimeError(f"FFmpeg завершился с кодом {encoder.returncode}: {detail}")
 
         # Получение размеров видео
         ffmpeg_command = [
@@ -235,13 +237,9 @@ def youtube_blocked_test(message):
         send_video_to_user(
             bot=bot,
             chat_id=message.chat.id,
-            user_id=message.from_user.id,
-            username=message.from_user.username,
-            url="https://www.youtube.com/watch?v=QnaS8T4MdrI",
             video_path=fixed_video_path,
             width=width,
             height=height,
-            admin_id=config.ADMIN_ID
         )
 
         # Удаление
@@ -327,13 +325,9 @@ def instagram_test(message):
         send_video_to_user(
             bot=bot,
             chat_id=message.chat.id,
-            user_id=message.from_user.id,
-            username=message.from_user.username,
-            url="https://www.instagram.com/reel/DFk0NvTuX4S/?igsh=MWZ1MTFhOWExMGV5bQ==",
             video_path=fixed_video_path,
             width=width,
             height=height,
-            admin_id=config.ADMIN_ID
         )
 
         # Удаление обработанного файла
@@ -546,7 +540,6 @@ def run_ytdlp(command, hostname, report_progress):
             line = line.strip()
             if not line:
                 continue
-            log(f"[yt-dlp] {line}")
             if report_progress is not None:
                 match = re.match(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
                 if match:
@@ -563,8 +556,7 @@ def run_ytdlp(command, hostname, report_progress):
     return return_code, error or timeout_error, bool(timeout_error), needs_login
 
 
-def download_with_progress(url, bot, chat_id, status_message, download_dir, report_progress=None):
-    log(f"[BOT] download_with_progress called for url={url}")
+def download_with_progress(url, download_dir, report_progress=None):
     os.makedirs(download_dir, exist_ok=True)
     output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
     format_str = get_format_str(url)
@@ -637,23 +629,20 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir, repo
 @bot.message_handler(content_types=['text'])
 async def handle_download_request(message):
     await remember_private_chat(message)
-    log(f"[BOT] handle_download_request from {message.from_user.id}: {message.text}")
 
-    # Проверка подписки (is_subscribed синхронный → уводим в поток)
-    is_sub = await is_subscribed(message.from_user.id)
-    if not is_sub:
-        await bot.reply_to(
-            message,
-            "Бот бесплатный, но работает только для подписчиков "
-            "моего телеграм канала: "
-            "[Передатчик Вована](https://t.me/+AM5qac1gwTUwMGNi)",
-            parse_mode='Markdown'
-        )
+    url = message.text.strip()
+    try:
+        parsed_url = urlsplit(url)
+        domain = parsed_url.hostname if parsed_url.scheme in ("http", "https") else None
+    except ValueError:
+        domain = None
+    if not domain:
+        await bot.reply_to(message, "Пришлите ссылку на видео, начиная с http:// или https://.")
         return
 
-    url = message.text
+    day = datetime.now(ZoneInfo("Asia/Yekaterinburg")).date().isoformat()
     status_message = None
-    stage = "скачивание"
+    stage = "проверка подписки"
     percent = None
     stop_progress = asyncio.Event()
     progress_task = None
@@ -696,40 +685,42 @@ async def handle_download_request(message):
             await progress_task
 
     try:
-        try:
-            await notify_admin(message.from_user.id, message.from_user.username, url)
-        except Exception as error:
-            log(f"[BOT] Не удалось уведомить администратора: {type(error).__name__}")
+        if not await is_subscribed(message.from_user.id):
+            await bot.reply_to(
+                message,
+                "Бот бесплатный, но работает только для подписчиков "
+                "моего телеграм канала: "
+                "[Передатчик Вована](https://t.me/+AM5qac1gwTUwMGNi)",
+                parse_mode='Markdown',
+            )
+            return
 
+        stage = "скачивание"
         status_message = await bot.reply_to(message, "🔄 Начинаю загрузку видео...")
         progress_task = asyncio.create_task(show_progress())
-        video_path = await asyncio.to_thread(
-            download_with_progress, url, bot, message.chat.id,
-            status_message, config.DOWNLOAD_DIR,
-            lambda value: loop.call_soon_threadsafe(set_percent, "скачивание", value),
-        )
+        with tempfile.TemporaryDirectory(prefix="request-", dir=config.DOWNLOAD_DIR) as directory:
+            video_path = await asyncio.to_thread(
+                download_with_progress, url, directory,
+                lambda value: loop.call_soon_threadsafe(set_percent, "скачивание", value),
+            )
 
-        stage, percent = "обработка", None
-        fixed_video_path, width, height = await asyncio.to_thread(
-            process_video, video_path,
-            lambda value: loop.call_soon_threadsafe(set_percent, "обработка", value),
-        )
+            stage, percent = "обработка", None
+            fixed_video_path, width, height = await asyncio.to_thread(
+                process_video, video_path,
+                lambda value: loop.call_soon_threadsafe(set_percent, "обработка", value),
+            )
 
-        stage, percent = "отправка", None
-        await send_video_to_user(
-            bot, message.chat.id, message.from_user.id, message.from_user.username,
-            url, fixed_video_path, width, height, config.ADMIN_ID,
-        )
+            stage, percent = "отправка", None
+            await send_video_to_user(bot, message.chat.id, fixed_video_path, width, height)
     except asyncio.CancelledError:
         if progress_task is not None:
             progress_task.cancel()
         raise
     except Exception as error:
-        await finish_progress()
         markup = None
         try:
             report_id = await asyncio.to_thread(
-                error_reports.record_failure, message.from_user.id, url, stage, error,
+                error_reports.record_failure, message.from_user.id, url, stage, error, day,
             )
             markup = telebot.types.InlineKeyboardMarkup()
             markup.add(telebot.types.InlineKeyboardButton(
@@ -738,6 +729,7 @@ async def handle_download_request(message):
         except Exception as storage_error:
             log(f"[BOT] Не удалось подготовить отчёт: {type(storage_error).__name__}")
 
+        await finish_progress()
         detail = (
             " Instagram требует входа. Сообщите администратору бота."
             if str(error).startswith("Instagram требует входа.") else ""
@@ -762,6 +754,11 @@ async def handle_download_request(message):
             except Exception as status_error:
                 log(f"[BOT] Не удалось обновить статус ошибки: {type(status_error).__name__}")
         return
+
+    try:
+        await asyncio.to_thread(error_reports.record_success, day, domain)
+    except Exception as storage_error:
+        log(f"[BOT] Не удалось сохранить статистику: {type(storage_error).__name__}")
 
     await finish_progress()
     try:
