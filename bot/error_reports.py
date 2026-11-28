@@ -1,8 +1,10 @@
 import os
 import re
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 
@@ -101,8 +103,21 @@ def list_failures(offset, limit):
     """, (limit, offset))
 
 
-def count_successful_downloads():
-    rows = _read_rows("successful_domains", """
-        SELECT COALESCE(SUM(downloads), 0) FROM successful_domains
-    """)
-    return rows[0][0] if rows else 0
+def download_stats_by_domain():
+    successful = dict(_read_rows("successful_domains", """
+        SELECT domain, downloads FROM successful_domains
+    """))
+    failures = Counter()
+    for url, count in _read_rows("error_reports", """
+        SELECT url, COUNT(*) FROM error_reports GROUP BY url
+    """):
+        try:
+            domain = urlsplit(url).hostname
+        except ValueError:
+            domain = None
+        failures[domain or "Домен неизвестен"] += count
+
+    return [
+        (domain, successful.get(domain, 0), failures[domain])
+        for domain in sorted(successful.keys() | failures.keys())
+    ]

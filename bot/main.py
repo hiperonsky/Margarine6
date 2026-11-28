@@ -392,13 +392,29 @@ async def show_download_stats(message):
         return
 
     try:
-        total = await asyncio.to_thread(error_reports.count_successful_downloads)
+        domains = await asyncio.to_thread(error_reports.download_stats_by_domain)
     except Exception as error:
         log(f"[BOT] Не удалось прочитать статистику загрузок: {type(error).__name__}")
         await bot.reply_to(message, "Не удалось прочитать статистику. Попробуйте позже.")
         return
 
-    await bot.reply_to(message, f"Успешно скачано и доставлено видео: {total}")
+    if not domains:
+        await bot.reply_to(message, "Пока нет данных о скачиваниях.")
+        return
+
+    successful = sum(row[1] for row in domains)
+    failed = sum(row[2] for row in domains)
+    header = f"Всего: {successful} успешно, {failed} с ошибкой"
+    rows = [f"{domain} — {ok_count} успешно, {failure_count} с ошибкой"
+            for domain, ok_count, failure_count in domains]
+    text = header + "\n\n" + "\n".join(rows)
+    if len(text.encode("utf-16-le")) // 2 <= 4096:
+        await bot.reply_to(message, text, disable_web_page_preview=True)
+    else:
+        document = telebot.types.InputFile(
+            BytesIO(text.encode("utf-8")), file_name="download-stats.txt",
+        )
+        await bot.send_document(message.chat.id, document, caption=header)
 
 
 @bot.message_handler(commands=["error_reports"])
