@@ -41,34 +41,14 @@ def split_video(video_path, parts_dir):
     raise RuntimeError("Не удалось разделить видео на части до 50 МБ.")
 
 
-async def _notify_admin(bot, admin_id, text):
-    try:
-        await bot.send_message(admin_id, text)
-    except Exception as error:
-        print(f"Не удалось уведомить администратора: {type(error).__name__}")
-
-
-async def send_video_to_user(
-    bot, chat_id, user_id, username, url, video_path, width, height, admin_id
-):
+async def send_video_to_user(bot, chat_id, video_path, width, height):
     path = Path(video_path)
     try:
         size = await asyncio.to_thread(os.path.getsize, path)
-        size_mb = size / 1024**2
         if size > MAX_VIDEO_BYTES:
             await bot.send_message(chat_id, "Файл больше 50 МБ. Подготавливаю части для отправки.")
             with tempfile.TemporaryDirectory(prefix="parts-", dir=path.resolve().parent) as directory:
                 parts = await asyncio.to_thread(split_video, path, Path(directory))
-                if chat_id != admin_id:
-                    sizes = "\n".join(
-                        f"Часть {index}: {part_size / 1024**2:.2f} МиБ"
-                        for index, (_, part_size) in enumerate(parts, 1)
-                    )
-                    await _notify_admin(
-                        bot, admin_id,
-                        f"Видео разделено на части.\nID: {user_id}\nИмя: @{username}\n"
-                        f"Ссылка: {url}\nИмя файла: {path.name} ({size_mb:.2f} МиБ)\n{sizes}",
-                    )
                 for index, (part, _) in enumerate(parts, 1):
                     data = await asyncio.to_thread(part.read_bytes)
                     await bot.send_video(
@@ -80,16 +60,6 @@ async def send_video_to_user(
 
         data = await asyncio.to_thread(path.read_bytes)
         await bot.send_video(chat_id, data, width=width, height=height)
-        await _notify_admin(
-            bot, admin_id,
-            f"✅ Видео успешно скачано и отправлено пользователю:\n"
-            f"ID: {user_id}\nИмя: @{username}\nСсылка: {url}\n"
-            f"Имя файла: {path.name}\nРазмер файла: {size_mb:.2f} МиБ",
-        )
-    except Exception as error:
-        if chat_id != admin_id:
-            await _notify_admin(bot, admin_id, f"Ошибка при отправке видео: {error}")
-        raise
     finally:
         try:
             await asyncio.to_thread(path.unlink)
