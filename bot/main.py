@@ -14,7 +14,7 @@ import asyncio  # ← ДОБАВИТЬ
 from telebot.async_telebot import AsyncTeleBot  # ← ДОБАВИТЬ
 
 from bot import config
-from bot import downloads_manager
+from bot import downloads_manager, error_reports
 from bot.video_sender import send_video_to_user
 
 from yt_dlp.utils import DownloadError
@@ -496,6 +496,7 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir):
     ]
 
     needs_instagram_login = False
+    download_error = ''
     with ExitStack() as resources:
         if is_instagram and os.path.isfile(INSTAGRAM_COOKIES_FILE):
             directory = resources.enter_context(tempfile.TemporaryDirectory())
@@ -516,6 +517,8 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir):
             if not line.strip():
                 continue
             log(f"[yt-dlp] {line.rstrip()}")
+            if line.startswith("ERROR:"):
+                download_error = line.strip()
             if is_instagram and "redirected to the login page" in line.lower():
                 needs_instagram_login = True
 
@@ -524,8 +527,8 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir):
 
     if return_code != 0:
         if needs_instagram_login:
-            raise RuntimeError("Instagram требует входа. Сообщите администратору бота.")
-        raise RuntimeError("Загрузка завершилась с ошибкой (yt-dlp)")
+            raise RuntimeError(f"Instagram требует входа. {download_error}".strip())
+        raise RuntimeError(download_error or "Загрузка завершилась с ошибкой (yt-dlp)")
 
     downloaded_files = [
         f for f in os.listdir(download_dir)
@@ -554,73 +557,82 @@ async def handle_download_request(message):
         )
         return
 
-    # Уведомление админа (notify_admin синхронный → в поток)
-    await notify_admin(
-        message.from_user.id,
-        message.from_user.username,
-        message.text,
-    )
-
     url = message.text
+    status_message = None
+    stage = "скачивание"
+    try:
+        try:
+            await notify_admin(message.from_user.id, message.from_user.username, url)
+        except Exception as error:
+            log(f"[BOT] Не удалось уведомить администратора: {type(error).__name__}")
 
-    # Первичное сообщение — его будем обновлять
-    status_message = await bot.reply_to(message, "🔄 Начинаю загрузку видео...")
+        status_message = await bot.reply_to(message, "🔄 Начинаю загрузку видео...")
+        video_path = await asyncio.to_thread(
+            download_with_progress, url, bot, message.chat.id,
+            status_message, config.DOWNLOAD_DIR,
+        )
+
+        stage = "обработка"
+        fixed_video_path, width, height = await asyncio.to_thread(process_video, video_path)
+
+        stage = "отправка"
+        await send_video_to_user(
+            bot, message.chat.id, message.from_user.id, message.from_user.username,
+            url, fixed_video_path, width, height, config.ADMIN_ID,
+        )
+    except Exception as error:
+        markup = None
+        try:
+            report_id = await asyncio.to_thread(
+                error_reports.record_failure, message.from_user.id, url, stage, error,
+            )
+            markup = telebot.types.InlineKeyboardMarkup()
+            markup.add(telebot.types.InlineKeyboardButton(
+                "Отправить отчёт об ошибке", callback_data=f"error_report:{report_id}",
+            ))
+        except Exception as storage_error:
+            log(f"[BOT] Не удалось подготовить отчёт: {type(storage_error).__name__}")
+
+        detail = (
+            " Instagram требует входа. Сообщите администратору бота."
+            if str(error).startswith("Instagram требует входа.") else ""
+        )
+        text = f"🚫 Не удалось доставить видео. Этап: {stage}.{detail}"
+        if status_message is not None:
+            try:
+                await bot.edit_message_text(
+                    text, chat_id=message.chat.id, message_id=status_message.message_id,
+                    reply_markup=markup,
+                )
+                return
+            except Exception:
+                pass
+        await bot.reply_to(message, text, reply_markup=markup)
+        return
 
     try:
-        # 1. Скачивание с прогрессом (синхронная функция в отдельном потоке)
-        video_path = await asyncio.to_thread(
-            download_with_progress,
-            url,
-            bot,                 # объект бота можно прокинуть как есть
-            message.chat.id,
-            status_message,
-            config.DOWNLOAD_DIR,
-        )
-
-        # 2. Обработка видео (process_video синхронный)
-        fixed_video_path, width, height = await asyncio.to_thread(
-            process_video,
-            video_path,
-        )
-
-        # 3. Отправка видео пользователю (send_video_to_user синхронный)
-        await send_video_to_user(
-            bot,
-            message.chat.id,
-            message.from_user.id,
-            message.from_user.username,
-            url,
-            fixed_video_path,
-            width,
-            height,
-            config.ADMIN_ID,
-        )
-
-        # 4. Обновляем статус (уже async‑метод)
         await bot.edit_message_text(
             "✅ Видео готово и отправлено.",
             chat_id=message.chat.id,
             message_id=status_message.message_id,
         )
-
-        # 5. Удаляем файл после отправки (на всякий случай)
-        await asyncio.to_thread(
-            os.remove,
-            fixed_video_path,
-        ) if os.path.exists(fixed_video_path) else None
-
-    except Exception as e:
-        # Если что-то пошло не так — редактируем статусное сообщение
-        try:
-            await bot.edit_message_text(
-                f"🚫 Ошибка при скачивании: {e}",
-                chat_id=message.chat.id,
-                message_id=status_message.message_id,
-            )
-        except Exception:
-            await bot.reply_to(message, f"🚫 Ошибка при скачивании: {e}")
+    except Exception as error:
+        log(f"[BOT] Не удалось обновить статус отправки: {type(error).__name__}")
 
 
+@bot.callback_query_handler(func=lambda call: bool(call.data and call.data.startswith("error_report:")))
+async def submit_error_report(call):
+    report_id = call.data.split(":", 1)[1]
+    try:
+        saved = await asyncio.to_thread(error_reports.submit, report_id, call.from_user.id)
+    except Exception as error:
+        log(f"[BOT] Не удалось сохранить отчёт: {type(error).__name__}")
+        await bot.answer_callback_query(call.id, "Не удалось сохранить отчёт. Попробуйте ещё раз.", show_alert=True)
+        return
+    if not saved:
+        await bot.answer_callback_query(call.id, "Отчёт недоступен.", show_alert=True)
+        return
+    await bot.answer_callback_query(call.id, "Отчёт сохранён. Спасибо!", show_alert=True)
 
 
 def main():

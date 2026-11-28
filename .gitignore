@@ -39,3 +39,5 @@ deploy.log
 Thumbs.db
 .idea/
 .vscode/
+
+/error-reports.sqlite3*
