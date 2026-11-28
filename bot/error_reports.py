@@ -74,7 +74,7 @@ def submit(report_id, user_id):
         return cursor.rowcount == 1
 
 
-def list_failures(offset, limit):
+def _read_rows(table_name, query, parameters=()):
     try:
         connection = sqlite3.connect(f"{DB_PATH.resolve().as_uri()}?mode=ro", uri=True)
     except sqlite3.OperationalError:
@@ -84,13 +84,25 @@ def list_failures(offset, limit):
 
     with closing(connection):
         table = connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'error_reports'"
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table_name,),
         ).fetchone()
         if table is None:
             return []
-        return connection.execute("""
-            SELECT failed_at, url, stage, reason, submitted_at
-            FROM error_reports
-            ORDER BY failed_at DESC, rowid DESC
-            LIMIT ? OFFSET ?
-        """, (limit, offset)).fetchall()
+        return connection.execute(query, parameters).fetchall()
+
+
+def list_failures(offset, limit):
+    return _read_rows("error_reports", """
+        SELECT failed_at, url, stage, reason, submitted_at
+        FROM error_reports
+        ORDER BY failed_at DESC, rowid DESC
+        LIMIT ? OFFSET ?
+    """, (limit, offset))
+
+
+def count_successful_downloads():
+    rows = _read_rows("successful_domains", """
+        SELECT COALESCE(SUM(downloads), 0) FROM successful_domains
+    """)
+    return rows[0][0] if rows else 0
