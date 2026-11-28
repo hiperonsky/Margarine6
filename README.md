@@ -66,3 +66,20 @@ Workflow **Deploy Margarine6** запускается вручную из вкл
 При ошибке входа бот запрашивает cookies у локальной службы, которая читает профиль Chromium от имени `margarine-browser`. С обновлёнными cookies бот повторяет загрузку один раз и сохраняет их после успеха. Если вход снова нужен, администратор получает одно уведомление до следующей успешной загрузки Instagram.
 
 На сервере с профилем Chromium установите оба файла из `systemd/` в `/etc/systemd/system/`, выполните `systemctl daemon-reload` и `systemctl enable --now margarine-instagram-refresh.socket`. Профиль должен находиться в `~/snap/chromium/common/chromium/Default` пользователя `margarine-browser`. Для доступа Chromium к пользовательскому хранилищу ключей нужен сеанс systemd этого пользователя.
+
+#### Как войти в Instagram на сервере
+
+На сервере Ubuntu Chromium установлен командой `snap install chromium`. Для браузера создан отдельный непривилегированный пользователь `margarine-browser` с домашним каталогом `/home/margarine-browser`. Команда `loginctl enable-linger margarine-browser` позволяет сохранить пользовательский сеанс systemd, который нужен Snap. SSH на сервере настроен с `X11Forwarding yes`.
+
+1. На Mac установите XQuartz командой `brew install --cask xquartz`, подтвердите установку в macOS и откройте XQuartz.
+2. На Mac в Terminal выполните команду ниже. Серверный скрипт передаст X11-авторизацию пользователю браузера и запустит Chromium в его сеансе systemd.
+3. В открывшемся окне Chromium войдите в Instagram. Пароль и код подтверждения вводятся в самом окне. Обычный профиль сохраняет сессию для следующих запусков.
+4. Отправьте боту ссылку на доступное видео Instagram. Если прежние cookies требуют обновления, бот прочитает профиль, повторит загрузку и сохранит рабочие cookies в каталоге состояния службы.
+
+```bash
+export DISPLAY="$(launchctl getenv DISPLAY)"
+ssh -Y -o XAuthLocation=/opt/X11/bin/xauth root@185.218.20.123 \
+  /usr/local/bin/margarine-instagram-browser
+```
+
+Для первоначальной настройки cookies экспортировали из этого же профиля в формате Netscape, оставили только cookies Instagram и установили файл `/etc/margarine6-instagram.cookies` с владельцем `root:margarine6` и правами `0640`. Этот файл используется для первоначальной загрузки. Автоматически обновлённая копия хранится в `/var/lib/margarine6/instagram.cookies`. Сам профиль остаётся в домашнем каталоге пользователя браузера.
