@@ -32,6 +32,7 @@ if not os.path.exists(config.DOWNLOAD_DIR):
 INSTAGRAM_COOKIES_FILE = "/etc/margarine6-instagram.cookies"
 
 
+PROGRESS_UPDATE_INTERVAL = 5
 PROGRESS_BARS = [
     "[░░░░░░░░░░]",
     "[▓░░░░░░░░░]",
@@ -45,12 +46,6 @@ PROGRESS_BARS = [
     "[▓▓▓▓▓▓▓▓▓░]",
     "[▓▓▓▓▓▓▓▓▓▓]",
 ]
-
-def get_next_bar(index: int) -> tuple[str, int]:
-    """Возвращает следующий вариант бара и новый индекс."""
-    index = (index + 1) % len(PROGRESS_BARS)
-    return PROGRESS_BARS[index], index
-
 
 # test comment 08/10/2025
 def sanitize_filename(filename):
@@ -93,7 +88,7 @@ async def is_subscribed(user_id):
 
 
 
-def process_video(video_path):
+def process_video(video_path, report_progress=None):
     try:
         # Убедимся, что путь безопасен
         video_path = sanitize_filepath(video_path)
@@ -112,7 +107,26 @@ def process_video(video_path):
             "-movflags", "faststart",      # Для Telegram и веб
             fixed_video_path
         ]
-        subprocess.run(ffmpeg_command, check=True)
+        if report_progress is None:
+            subprocess.run(ffmpeg_command, check=True)
+        else:
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                 "-of", "csv=p=0", video_path],
+                capture_output=True, text=True,
+            )
+            try:
+                duration = float(probe.stdout.strip()) if probe.returncode == 0 else 0
+            except ValueError:
+                duration = 0
+            ffmpeg_command[1:1] = ["-progress", "pipe:1", "-nostats"]
+            with subprocess.Popen(ffmpeg_command, stdout=subprocess.PIPE, text=True) as encoder:
+                for line in encoder.stdout:
+                    key, _, value = line.strip().partition("=")
+                    if duration > 0 and key == "out_time_us" and value.isdecimal():
+                        report_progress(min(99, int(value) / (duration * 10_000)))
+                if encoder.wait():
+                    raise subprocess.CalledProcessError(encoder.returncode, ffmpeg_command)
 
         # Получение размеров видео
         ffmpeg_command = [
@@ -471,7 +485,7 @@ def log(msg: str):
 
 
 
-def download_with_progress(url, bot, chat_id, status_message, download_dir):
+def download_with_progress(url, bot, chat_id, status_message, download_dir, report_progress=None):
     log(f"[BOT] download_with_progress called for url={url}")
     os.makedirs(download_dir, exist_ok=True)
     output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
@@ -495,6 +509,9 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir):
         "--continue",
     ]
 
+    if report_progress is not None:
+        ytdlp_command.extend(["--newline", "--progress-delta", "1"])
+
     needs_instagram_login = False
     download_error = ''
     with ExitStack() as resources:
@@ -517,6 +534,10 @@ def download_with_progress(url, bot, chat_id, status_message, download_dir):
             if not line.strip():
                 continue
             log(f"[yt-dlp] {line.rstrip()}")
+            if report_progress is not None:
+                match = re.match(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
+                if match:
+                    report_progress(float(match[1]))
             if line.startswith("ERROR:"):
                 download_error = line.strip()
             if is_instagram and "redirected to the login page" in line.lower():
@@ -560,6 +581,47 @@ async def handle_download_request(message):
     url = message.text
     status_message = None
     stage = "скачивание"
+    percent = None
+    stop_progress = asyncio.Event()
+    progress_task = None
+    loop = asyncio.get_running_loop()
+
+    def set_percent(expected_stage, value):
+        nonlocal percent
+        if stage == expected_stage:
+            percent = value
+
+    async def show_progress():
+        started_at = loop.time()
+        labels = {
+            "скачивание": "⬇️ Скачиваю видео",
+            "обработка": "🎞 Перекодирую видео",
+            "отправка": "📤 Отправляю видео в Telegram",
+        }
+        while not stop_progress.is_set():
+            elapsed = int(loop.time() - started_at)
+            minutes, seconds = divmod(elapsed, 60)
+            text = f"{labels[stage]}\nПрошло: {minutes}:{seconds:02d}"
+            if percent is not None:
+                value = max(0, min(100, int(percent)))
+                unit = " текущего файла" if stage == "скачивание" else ""
+                text += f"\n{PROGRESS_BARS[value // 10]} {value}%{unit}"
+            try:
+                await asyncio.wait_for(bot.edit_message_text(
+                    text, chat_id=message.chat.id, message_id=status_message.message_id,
+                ), timeout=6)
+            except Exception as error:
+                log(f"[BOT] Не удалось обновить прогресс: {type(error).__name__}")
+            try:
+                await asyncio.wait_for(stop_progress.wait(), timeout=PROGRESS_UPDATE_INTERVAL)
+            except asyncio.TimeoutError:
+                pass
+
+    async def finish_progress():
+        stop_progress.set()
+        if progress_task is not None:
+            await progress_task
+
     try:
         try:
             await notify_admin(message.from_user.id, message.from_user.username, url)
@@ -567,20 +629,30 @@ async def handle_download_request(message):
             log(f"[BOT] Не удалось уведомить администратора: {type(error).__name__}")
 
         status_message = await bot.reply_to(message, "🔄 Начинаю загрузку видео...")
+        progress_task = asyncio.create_task(show_progress())
         video_path = await asyncio.to_thread(
             download_with_progress, url, bot, message.chat.id,
             status_message, config.DOWNLOAD_DIR,
+            lambda value: loop.call_soon_threadsafe(set_percent, "скачивание", value),
         )
 
-        stage = "обработка"
-        fixed_video_path, width, height = await asyncio.to_thread(process_video, video_path)
+        stage, percent = "обработка", None
+        fixed_video_path, width, height = await asyncio.to_thread(
+            process_video, video_path,
+            lambda value: loop.call_soon_threadsafe(set_percent, "обработка", value),
+        )
 
-        stage = "отправка"
+        stage, percent = "отправка", None
         await send_video_to_user(
             bot, message.chat.id, message.from_user.id, message.from_user.username,
             url, fixed_video_path, width, height, config.ADMIN_ID,
         )
+    except asyncio.CancelledError:
+        if progress_task is not None:
+            progress_task.cancel()
+        raise
     except Exception as error:
+        await finish_progress()
         markup = None
         try:
             report_id = await asyncio.to_thread(
@@ -610,6 +682,7 @@ async def handle_download_request(message):
         await bot.reply_to(message, text, reply_markup=markup)
         return
 
+    await finish_progress()
     try:
         await bot.edit_message_text(
             "✅ Видео готово и отправлено.",
