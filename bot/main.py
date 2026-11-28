@@ -17,7 +17,7 @@ import asyncio  # ← ДОБАВИТЬ
 from telebot.async_telebot import AsyncTeleBot  # ← ДОБАВИТЬ
 
 from bot import config
-from bot import broadcasts, downloads_manager, error_reports
+from bot import broadcasts, downloads_manager, error_reports, instagram_session
 from bot.video_sender import send_video_to_user
 
 from yt_dlp.utils import DownloadError
@@ -34,6 +34,7 @@ if not os.path.exists(config.DOWNLOAD_DIR):
 
 
 INSTAGRAM_COOKIES_FILE = "/etc/margarine6-instagram.cookies"
+instagram_alert_lock = asyncio.Lock()
 
 
 PROGRESS_UPDATE_INTERVAL = 5
@@ -627,14 +628,14 @@ def run_ytdlp(command, hostname, report_progress):
             lower = line.lower()
             if ("timed out" in lower and "connect" in lower) or "connect timeout" in lower:
                 timeout_error = line
-            if "redirected to the login page" in lower:
+            if "redirected to the login page" in lower or "login required" in lower:
                 needs_login = True
         return_code = process.wait()
     log(f"[BOT] yt-dlp returncode={return_code}")
     return return_code, error or timeout_error, bool(timeout_error), needs_login
 
 
-def download_with_progress(url, download_dir, report_progress=None):
+def download_with_progress(url, download_dir, report_progress=None, instagram_cookies=None):
     os.makedirs(download_dir, exist_ok=True)
     output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
     format_str = get_format_str(url)
@@ -670,11 +671,20 @@ def download_with_progress(url, download_dir, report_progress=None):
         ]
 
     with ExitStack() as resources:
-        if is_instagram and os.path.isfile(INSTAGRAM_COOKIES_FILE):
-            directory = resources.enter_context(tempfile.TemporaryDirectory())
-            cookie_copy = os.path.join(directory, "cookies.txt")
-            shutil.copyfile(INSTAGRAM_COOKIES_FILE, cookie_copy)
-            ytdlp_command.extend(["--cookies", cookie_copy])
+        if is_instagram:
+            cookie_files = [
+                path for path in (INSTAGRAM_COOKIES_FILE, instagram_session.CACHED_COOKIES)
+                if os.path.isfile(path)
+            ]
+            if instagram_cookies is not None or cookie_files:
+                directory = resources.enter_context(tempfile.TemporaryDirectory())
+                cookie_copy = os.path.join(directory, "cookies.txt")
+                if instagram_cookies is None:
+                    shutil.copyfile(max(cookie_files, key=os.path.getmtime), cookie_copy)
+                else:
+                    with open(cookie_copy, "wb") as output:
+                        output.write(instagram_cookies)
+                ytdlp_command.extend(["--cookies", cookie_copy])
 
         for index, route in enumerate(routes):
             if index:
@@ -690,7 +700,7 @@ def download_with_progress(url, download_dir, report_progress=None):
 
     if return_code != 0:
         if is_instagram and needs_login:
-            raise RuntimeError(f"Instagram требует входа. {error}".strip())
+            raise instagram_session.InstagramLoginRequired(f"Instagram требует входа. {error}".strip())
         raise RuntimeError(error or "Загрузка завершилась с ошибкой (yt-dlp)")
 
     downloaded_files = [
@@ -702,6 +712,51 @@ def download_with_progress(url, download_dir, report_progress=None):
 
     return os.path.join(download_dir, downloaded_files[0])
 
+
+
+async def notify_instagram_login_required():
+    async with instagram_alert_lock:
+        try:
+            if config.ADMIN_ID and not instagram_session.LOGIN_ALERT.exists():
+                await bot.send_message(
+                    config.ADMIN_ID,
+                    "Instagram требует повторного входа. Откройте Instagram в серверном Chromium "
+                    "и войдите снова. Следующая загрузка попробует обновить сессию.",
+                )
+                instagram_session.LOGIN_ALERT.touch()
+        except Exception as error:
+            log(f"[BOT] Не удалось сохранить или отправить уведомление Instagram: {type(error).__name__}")
+
+
+async def download_requested_video(url, domain, directory, report_progress):
+    try:
+        path = await asyncio.to_thread(download_with_progress, url, directory, report_progress)
+    except instagram_session.InstagramLoginRequired:
+        try:
+            cookies = await asyncio.to_thread(instagram_session.read_browser_session)
+        except (OSError, RuntimeError) as error:
+            log(f"[BOT] Не удалось обновить сессию Instagram: {type(error).__name__}")
+            cookies = None
+        if cookies is None:
+            await notify_instagram_login_required()
+            raise
+        try:
+            path = await asyncio.to_thread(download_with_progress, url, directory, report_progress, cookies)
+        except instagram_session.InstagramLoginRequired:
+            await notify_instagram_login_required()
+            raise
+        try:
+            await asyncio.to_thread(instagram_session.cache_cookies, cookies)
+        except OSError as error:
+            log(f"[BOT] Не удалось сохранить обновлённую сессию Instagram: {type(error).__name__}")
+
+    if domain == "instagram.com" or domain.endswith(".instagram.com"):
+        async with instagram_alert_lock:
+            try:
+                instagram_session.LOGIN_ALERT.unlink(missing_ok=True)
+            except OSError as error:
+                log(f"[BOT] Не удалось сбросить отметку уведомления Instagram: {type(error).__name__}")
+    return path
 
 
 @bot.message_handler(content_types=['text'])
@@ -777,8 +832,8 @@ async def handle_download_request(message):
         status_message = await bot.reply_to(message, "🔄 Начинаю загрузку видео...")
         progress_task = asyncio.create_task(show_progress())
         with tempfile.TemporaryDirectory(prefix="request-", dir=config.DOWNLOAD_DIR) as directory:
-            video_path = await asyncio.to_thread(
-                download_with_progress, url, directory,
+            video_path = await download_requested_video(
+                url, domain, directory,
                 lambda value: loop.call_soon_threadsafe(set_percent, "скачивание", value),
             )
 
@@ -810,7 +865,7 @@ async def handle_download_request(message):
         await finish_progress()
         detail = (
             " Instagram требует входа. Сообщите администратору бота."
-            if str(error).startswith("Instagram требует входа.") else ""
+            if isinstance(error, instagram_session.InstagramLoginRequired) else ""
         )
         text = f"🚫 Не удалось доставить видео. Этап: {stage}.{detail}"
         try:
