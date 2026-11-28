@@ -42,3 +42,7 @@ Thumbs.db
 
 /error-reports.sqlite3*
 /users.sqlite3*
+
+# Instagram session cache
+/instagram.cookies
+/instagram-login-alert
