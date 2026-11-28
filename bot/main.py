@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from contextlib import ExitStack
 from datetime import datetime
+from io import BytesIO
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 import re
@@ -383,6 +384,52 @@ async def broadcast_message(message):
     broadcast_task = asyncio.create_task(run_broadcast(message.chat.id, recipients, parts[1]))
     await bot.reply_to(message, f"Начинаю рассылку. Получателей: {len(recipients)}.")
 
+
+
+@bot.message_handler(commands=["error_reports"])
+async def show_error_reports(message):
+    if message.from_user.id != config.ADMIN_ID or message.chat.type != "private":
+        return
+
+    parts = message.text.split(maxsplit=1)
+    argument = parts[1].strip() if len(parts) == 2 else "1"
+    if not re.fullmatch(r"[0-9]{1,9}", argument) or int(argument) == 0:
+        await bot.reply_to(message, "Укажите номер страницы, например /error_reports 2.")
+        return
+    page = int(argument)
+    page_size = 5
+    try:
+        reports = await asyncio.to_thread(
+            error_reports.list_failures, (page - 1) * page_size, page_size + 1,
+        )
+    except Exception as error:
+        log(f"[BOT] Не удалось прочитать отчёты: {type(error).__name__}")
+        await bot.reply_to(message, "Не удалось прочитать отчёты. Попробуйте позже.")
+        return
+
+    if not reports:
+        await bot.reply_to(message, "На этой странице нет отчётов.")
+        return
+
+    header = f"Отчёты об ошибках · страница {page}"
+    if len(reports) > page_size:
+        header += f"\nСледующая страница: /error_reports {page + 1}"
+    entries = []
+    for failed_at, url, stage, reason, submitted_at in reports[:page_size]:
+        submitted = f"{submitted_at} UTC" if submitted_at else "кнопку не нажимали"
+        entries.append(
+            f"{failed_at} UTC · {stage}\nСсылка: {url}\nПричина: {reason}\n"
+            f"Отметка пользователя: {submitted}"
+        )
+
+    text = "\n\n".join([header, *entries])
+    if len(text.encode("utf-16-le")) // 2 <= 4096:
+        await bot.reply_to(message, text, disable_web_page_preview=True)
+    else:
+        document = telebot.types.InputFile(
+            BytesIO(text.encode("utf-8")), file_name=f"error-reports-{page}.txt",
+        )
+        await bot.send_document(message.chat.id, document, caption=header)
 
 
 @bot.message_handler(commands=['start', 'help'])
