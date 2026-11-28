@@ -18,5 +18,5 @@ jobs:
           fingerprint: ${{ secrets.SSH_HOST_FINGERPRINT }}
           script: |
             set -e
-            cd /opt/margarine7
+            cd /opt/margarine6
             bash ./deploy.sh

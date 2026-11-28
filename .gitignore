@@ -10,15 +10,19 @@ __pycache__/
 *~
 
 # Персональные или чувствительные файлы
-.env           # файл с настоящими переменными окружения
-.env.*         # на всякий случай, если есть .env.local, .env.production и т.п.
+.env
+.env.*
+!.env.example
 
 # Cookies, авторизационные данные
 cookies.txt
 web_auth_storage.txt
 
 # Конвертированные видео или временные файлы
+downloads/
 converted/
+/venv/
+/python-runtime/
 *.part
 *.temp
 
