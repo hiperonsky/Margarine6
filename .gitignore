@@ -41,3 +41,4 @@ Thumbs.db
 .vscode/
 
 /error-reports.sqlite3*
+/users.sqlite3*
