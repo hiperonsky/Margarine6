@@ -1,4 +1,5 @@
 import os
+import json
 import telebot
 from yt_dlp import YoutubeDL
 import subprocess
@@ -99,7 +100,7 @@ def process_video(video_path, report_progress=None):
 
         # Перекодируем в совместимый формат: H.264 + AAC
         ffmpeg_command = [
-            "ffmpeg", "-i", video_path,
+            "ffmpeg", "-xerror", "-i", video_path,
             "-c:v", "libx264",             # Видео кодек
             "-preset", "fast",             # Скорость кодирования
             "-crf", "23",                  # Качество (меньше = лучше)
@@ -133,23 +134,20 @@ def process_video(video_path, report_progress=None):
                     detail = diagnostics.read().strip()
                     raise RuntimeError(f"FFmpeg завершился с кодом {encoder.returncode}: {detail}")
 
-        # Получение размеров видео
-        ffmpeg_command = [
-            "ffmpeg", "-i", fixed_video_path
-        ]
-        result = subprocess.run(
-            ffmpeg_command,
-            stderr=subprocess.PIPE,
-            text=True
+        dimensions = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "V:0",
+             "-show_entries", "stream=width,height", "-of", "json", fixed_video_path],
+            capture_output=True, text=True,
         )
-        ffmpeg_output = result.stderr
-
-        resolution_match = re.search(r'Video:.* (\d+)x(\d+)', ffmpeg_output)
-        if resolution_match:
-            width = int(resolution_match.group(1))
-            height = int(resolution_match.group(2))
-        else:
-            raise ValueError("Не удалось извлечь размеры видео.")
+        if dimensions.returncode:
+            raise RuntimeError(
+                "FFprobe не смог прочитать перекодированный файл: "
+                + dimensions.stderr.strip()
+            )
+        streams = json.loads(dimensions.stdout)["streams"]
+        if not streams or not streams[0].get("width") or not streams[0].get("height"):
+            raise ValueError("В перекодированном файле нет видеодорожки с размерами.")
+        width, height = streams[0]["width"], streams[0]["height"]
 
         # Удаление оригинала
         if os.path.exists(video_path):
@@ -867,6 +865,8 @@ async def handle_download_request(message):
             " Instagram требует входа. Сообщите администратору бота."
             if isinstance(error, instagram_session.InstagramLoginRequired) else ""
         )
+        if stage == "скачивание" and "Unsupported URL:" in str(error):
+            detail = " Эта ссылка не поддерживается. Попробуйте прямую ссылку на видео."
         text = f"🚫 Не удалось доставить видео. Этап: {stage}.{detail}"
         try:
             await bot.send_message(message.chat.id, text, reply_markup=markup)
