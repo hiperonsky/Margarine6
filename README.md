@@ -88,6 +88,6 @@ ssh -Y -o XAuthLocation=/opt/X11/bin/xauth root@server.example.com \
 
 Бот начинает загрузку YouTube без авторизации. Если YouTube просит подтвердить, что запрос пришёл от человека, бот читает текущую сессию из того же серверного профиля Chromium, который используется для Instagram, и делает одну повторную попытку. Служба экспортирует только cookies домена `youtube.com` и его поддоменов. Бот использует временную копию для конкретного запроса.
 
-1. Установите файлы `systemd/margarine-youtube-refresh.socket` и `systemd/margarine-youtube-refresh@.service` в `/etc/systemd/system/`, затем выполните `systemctl daemon-reload` и `systemctl enable --now margarine-youtube-refresh.socket`.
+1. Установите файлы `systemd/margarine-youtube-refresh.socket` и `systemd/margarine-youtube-refresh@.service` в `/etc/systemd/system/`, затем выполните `systemctl daemon-reload` и `systemctl enable --now margarine-youtube-refresh.socket`. Для повторной загрузки с cookies установите Deno по пути `/usr/local/lib/margarine6/deno`.
 2. На Windows откройте SSH-сессию с включённым X11 forwarding в MobaXterm. На macOS используйте XQuartz и `ssh -Y`. В серверной сессии под `root` выполните `bash /opt/margarine6/scripts/open-youtube-browser.sh`.
 3. В открывшемся Chromium войдите в YouTube обычным способом и закройте окно. Пароль и код вводятся на странице входа. Следующий запрос, получивший отказ от YouTube, попробует использовать эту сессию.

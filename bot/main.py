@@ -731,7 +731,10 @@ def download_with_progress(url, download_dir, report_progress=None, instagram_co
             cookie_copy = os.path.join(directory, "youtube.cookies")
             with open(cookie_copy, "wb") as output:
                 output.write(youtube_cookies)
-            ytdlp_command.extend(["--cookies", cookie_copy])
+            ytdlp_command.extend([
+                "--cookies", cookie_copy,
+                "--js-runtimes", "deno:/usr/local/lib/margarine6/deno",
+            ])
 
         for index, route in enumerate(routes):
             if index:
