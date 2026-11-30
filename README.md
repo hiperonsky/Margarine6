@@ -91,3 +91,7 @@ ssh -Y -o XAuthLocation=/opt/X11/bin/xauth root@server.example.com \
 1. Установите файлы `systemd/margarine-youtube-refresh.socket` и `systemd/margarine-youtube-refresh@.service` в `/etc/systemd/system/`, затем выполните `systemctl daemon-reload` и `systemctl enable --now margarine-youtube-refresh.socket`. Для повторной загрузки с cookies установите Deno по пути `/usr/local/lib/margarine6/deno`.
 2. На Windows откройте SSH-сессию с включённым X11 forwarding в MobaXterm. На macOS используйте XQuartz и `ssh -Y`. В серверной сессии под `root` выполните `bash /opt/margarine6/scripts/open-youtube-browser.sh`.
 3. В открывшемся Chromium войдите в YouTube обычным способом и закройте окно. Пароль и код вводятся на странице входа. Следующий запрос, получивший отказ от YouTube, попробует использовать эту сессию.
+
+### Проверка сессии YouTube
+
+30 ноября 2026 года проверили серверную сессию Chromium на одном из роликов, по которому ранее фиксировался запрос подтвердить вход. `yt-dlp` скачал полный MP4, а `ffprobe` подтвердил наличие видео и звука. Три отчёта с этой причиной отмечены как обработанные. Тест проверял загрузку на сервере без отправки файла в Telegram.
