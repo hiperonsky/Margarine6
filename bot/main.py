@@ -392,21 +392,43 @@ async def show_download_stats(message):
 
     try:
         domains = await asyncio.to_thread(error_reports.download_stats_by_domain)
+        failed, handled, recent_failed = await asyncio.to_thread(error_reports.recent_failure_stats)
+        recent_success, full_day = await asyncio.to_thread(error_reports.recent_success_stats)
+        open_reports = await asyncio.to_thread(error_reports.list_failures, 0, 3, False)
+        handled_reports = await asyncio.to_thread(error_reports.list_failures, 0, 3, True)
     except Exception as error:
         log(f"[BOT] Не удалось прочитать статистику загрузок: {type(error).__name__}")
         await bot.reply_to(message, "Не удалось прочитать статистику. Попробуйте позже.")
         return
 
-    if not domains:
-        await bot.reply_to(message, "Пока нет данных о скачиваниях.")
-        return
-
     successful = sum(row[1] for row in domains)
-    failed = sum(row[2] for row in domains)
-    header = f"Всего: {successful} успешно, {failed} с ошибкой"
-    rows = [f"{domain} — {ok_count} успешно, {failure_count} с ошибкой"
-            for domain, ok_count, failure_count in domains]
-    text = header + "\n\n" + "\n".join(rows)
+    header = (
+        f"Последние 24 часа: {recent_success} доставлено, {recent_failed} с ошибкой\n"
+        f"За всё время: {successful} доставлено, {failed} с ошибкой\n"
+        f"Ошибки: {failed - handled} открыто, {handled} обработано"
+    )
+    if not full_day:
+        header += "\nУчёт времени доставок только запущен. За первые 24 часа число доставок может быть неполным."
+    header += "\nОтчёты и их ID: /error_reports"
+    rows = [f"{domain} — {success_count} доставлено, {failure_count} с ошибкой"
+            for domain, success_count, failure_count in domains]
+    sections = []
+    for title, reports in (("Последние открытые ошибки", open_reports),
+                           ("Последние обработанные ошибки", handled_reports)):
+        entries = []
+        for report_id, _, url, stage, reason, _, _ in reports:
+            try:
+                host = urlsplit(url).hostname or "Неизвестный источник"
+            except ValueError:
+                host = "Неизвестный источник"
+            summary = " ".join(reason.split())
+            if len(summary) > 160:
+                summary = summary[:157] + "…"
+            entries.append(f"{host} · {stage}\n{summary}\nID: {report_id}")
+        sections.append(title + "\n" + ("\n\n".join(entries) if entries else "Нет."))
+    if rows:
+        sections.append("По источникам за всё время:\n" + "\n".join(rows))
+    text = "\n\n".join([header, *sections])
     if len(text.encode("utf-16-le")) // 2 <= 4096:
         await bot.reply_to(message, text, disable_web_page_preview=True)
     else:
@@ -414,6 +436,24 @@ async def show_download_stats(message):
             BytesIO(text.encode("utf-8")), file_name="download-stats.txt",
         )
         await bot.send_document(message.chat.id, document, caption=header)
+
+
+@bot.message_handler(commands=["resolve_error"])
+async def resolve_error(message):
+    if message.from_user.id != config.ADMIN_ID or message.chat.type != "private":
+        return
+    parts = message.text.split(maxsplit=1)
+    report_id = parts[1].strip().lower() if len(parts) == 2 else ""
+    if not re.fullmatch(r"[a-f0-9]{32}", report_id):
+        await bot.reply_to(message, "Укажите ID из /error_reports: /resolve_error ID")
+        return
+    try:
+        handled = await asyncio.to_thread(error_reports.mark_handled, report_id)
+    except Exception as error:
+        log(f"[BOT] Не удалось отметить отчёт: {type(error).__name__}")
+        await bot.reply_to(message, "Не удалось обновить отчёт. Попробуйте позже.")
+        return
+    await bot.reply_to(message, "Ошибка отмечена как обработанная." if handled else "Отчёт с таким ID не найден.")
 
 
 @bot.message_handler(commands=["error_reports"])
@@ -445,10 +485,11 @@ async def show_error_reports(message):
     if len(reports) > page_size:
         header += f"\nСледующая страница: /error_reports {page + 1}"
     entries = []
-    for failed_at, url, stage, reason, submitted_at in reports[:page_size]:
+    for report_id, failed_at, url, stage, reason, submitted_at, handled_at in reports[:page_size]:
         submitted = f"{submitted_at} UTC" if submitted_at else "кнопку не нажимали"
+        state = "Обработана" if handled_at else "Открыта"
         entries.append(
-            f"{failed_at} UTC · {stage}\nСсылка: {url}\nПричина: {reason}\n"
+            f"{failed_at} UTC · {stage} · {state}\nID: {report_id}\nСсылка: {url}\nПричина: {reason}\n"
             f"Отметка пользователя: {submitted}"
         )
 
@@ -771,6 +812,10 @@ async def handle_download_request(message):
         await bot.reply_to(message, "Пришлите ссылку на видео, начиная с http:// или https://.")
         return
 
+    if domain == "oniseptv.onisep.fr" or domain.endswith(".oniseptv.onisep.fr"):
+        await bot.reply_to(message, "Onisep TV не поддерживается. Пришлите прямую ссылку на видео с другого сайта.")
+        return
+
     day = datetime.now(ZoneInfo("Asia/Yekaterinburg")).date().isoformat()
     status_message = None
     stage = "проверка подписки"
@@ -920,5 +965,6 @@ async def submit_error_report(call):
 
 
 def main():
+    error_reports.initialize_statistics()
     # для AsyncTeleBot нужно вызывать асинхронный polling
     asyncio.run(bot.infinity_polling())  # или bot.polling(), но infinity_polling рекомендован[web:70]
