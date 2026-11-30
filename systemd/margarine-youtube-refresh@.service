@@ -1,0 +1,16 @@
+[Unit]
+Description=Export YouTube cookies from the browser profile for Margarine6
+
+[Service]
+User=margarine-browser
+Group=margarine-browser
+WorkingDirectory=/opt/margarine6
+ExecStart=/opt/margarine6/venv/bin/python -m bot.youtube_session
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+RuntimeMaxSec=12

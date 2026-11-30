@@ -18,7 +18,7 @@ import asyncio  # ← ДОБАВИТЬ
 from telebot.async_telebot import AsyncTeleBot  # ← ДОБАВИТЬ
 
 from bot import config
-from bot import broadcasts, downloads_manager, error_reports, instagram_session
+from bot import broadcasts, downloads_manager, error_reports, instagram_session, youtube_session
 from bot.video_sender import send_video_to_user
 
 from yt_dlp.utils import DownloadError
@@ -674,13 +674,14 @@ def run_ytdlp(command, hostname, report_progress):
     return return_code, error or timeout_error, bool(timeout_error), needs_login
 
 
-def download_with_progress(url, download_dir, report_progress=None, instagram_cookies=None):
+def download_with_progress(url, download_dir, report_progress=None, instagram_cookies=None, *, youtube_cookies=None):
     os.makedirs(download_dir, exist_ok=True)
     output_template = os.path.join(download_dir, '%(title)s.%(ext)s')
     format_str = get_format_str(url)
 
     hostname = urlsplit(url).hostname or ""
     is_instagram = hostname == "instagram.com" or hostname.endswith(".instagram.com")
+    is_youtube = hostname in ("youtube.com", "youtu.be") or hostname.endswith(".youtube.com")
     is_vk = any(hostname == domain or hostname.endswith(f".{domain}")
                 for domain in ("vk.com", "vkvideo.ru"))
 
@@ -725,6 +726,13 @@ def download_with_progress(url, download_dir, report_progress=None, instagram_co
                         output.write(instagram_cookies)
                 ytdlp_command.extend(["--cookies", cookie_copy])
 
+        if is_youtube and youtube_cookies is not None:
+            directory = resources.enter_context(tempfile.TemporaryDirectory())
+            cookie_copy = os.path.join(directory, "youtube.cookies")
+            with open(cookie_copy, "wb") as output:
+                output.write(youtube_cookies)
+            ytdlp_command.extend(["--cookies", cookie_copy])
+
         for index, route in enumerate(routes):
             if index:
                 log("[BOT] Повторяю загрузку VK через Tor после сетевого тайм-аута")
@@ -738,6 +746,8 @@ def download_with_progress(url, download_dir, report_progress=None, instagram_co
                 break
 
     if return_code != 0:
+        if is_youtube and re.search(r"sign in to confirm.*not a bot", error, re.IGNORECASE):
+            raise youtube_session.YouTubeLoginRequired(error)
         if is_instagram and needs_login:
             raise instagram_session.InstagramLoginRequired(f"Instagram требует входа. {error}".strip())
         raise RuntimeError(error or "Загрузка завершилась с ошибкой (yt-dlp)")
@@ -770,6 +780,20 @@ async def notify_instagram_login_required():
 async def download_requested_video(url, domain, directory, report_progress):
     try:
         path = await asyncio.to_thread(download_with_progress, url, directory, report_progress)
+    except youtube_session.YouTubeLoginRequired:
+        try:
+            cookies = await asyncio.to_thread(youtube_session.read_youtube_session)
+        except (OSError, RuntimeError) as error:
+            log(f"[BOT] Не удалось прочитать сессию YouTube: {type(error).__name__}")
+            cookies = None
+        if cookies is None:
+            raise
+        if report_progress is not None:
+            report_progress(None)
+        log("[BOT] Повторяю загрузку YouTube с сессией Chromium")
+        path = await asyncio.to_thread(
+            download_with_progress, url, directory, report_progress, youtube_cookies=cookies,
+        )
     except instagram_session.InstagramLoginRequired:
         try:
             cookies = await asyncio.to_thread(instagram_session.read_browser_session)
@@ -910,6 +934,8 @@ async def handle_download_request(message):
             " Instagram требует входа. Сообщите администратору бота."
             if isinstance(error, instagram_session.InstagramLoginRequired) else ""
         )
+        if isinstance(error, youtube_session.YouTubeLoginRequired):
+            detail = " YouTube запросил подтверждение входа. Попробуйте позже."
         if stage == "скачивание" and "Unsupported URL:" in str(error):
             detail = " Эта ссылка не поддерживается. Попробуйте прямую ссылку на видео."
         text = f"🚫 Не удалось доставить видео. Этап: {stage}.{detail}"
