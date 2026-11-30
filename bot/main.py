@@ -751,7 +751,7 @@ def download_with_progress(url, download_dir, report_progress=None, instagram_co
     if return_code != 0:
         if is_youtube and re.search(r"sign in to confirm.*not a bot", error, re.IGNORECASE):
             raise youtube_session.YouTubeLoginRequired(error)
-        if is_instagram and needs_login:
+        if is_instagram and (needs_login or "HTTP Error 401: Unauthorized" in error):
             raise instagram_session.InstagramLoginRequired(f"Instagram требует входа. {error}".strip())
         raise RuntimeError(error or "Загрузка завершилась с ошибкой (yt-dlp)")
 
@@ -939,6 +939,11 @@ async def handle_download_request(message):
         )
         if isinstance(error, youtube_session.YouTubeLoginRequired):
             detail = " YouTube запросил подтверждение входа. Попробуйте позже."
+        if stage == "скачивание" and re.search(
+            r"^ERROR: \[youtube\] [\w-]+: (?:This )?video is unavailable\b",
+            str(error), re.IGNORECASE,
+        ):
+            detail = " Это видео недоступно на YouTube. Попробуйте открыть его там или пришлите другую ссылку."
         if stage == "скачивание" and "Unsupported URL:" in str(error):
             detail = " Эта ссылка не поддерживается. Попробуйте прямую ссылку на видео."
         text = f"🚫 Не удалось доставить видео. Этап: {stage}.{detail}"
